@@ -1,0 +1,15 @@
+{
+  "name": "puff-plugin",
+  "version": "1.0.0",
+  "description": "气鼓鼓：检测「ruin」短消息自动回复，并在惩罚名单群随机禁言，30 天内次数递增，支持锅巴面板与聊天命令开关",
+  "type": "module",
+  "main": "index.js",
+  "author": "DeepSeek",
+  "license": "MIT",
+  "keywords": [
+    "Yunzai",
+    "Guoba",
+    "气鼓鼓"
+  ],
+  "dependencies": {}
+}
