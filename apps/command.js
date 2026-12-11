@@ -118,6 +118,7 @@ export default class PuffCommand extends plugin {
       `回复名单：${replyGroups.includes(gid) ? '在名单内' : '不在名单内'}`,
       `惩罚名单：${punishGroups.includes(gid) ? '在名单内' : '不在名单内'}`,
       `机器人权限：${this.botPrivilege()}`,
+      `撤回触发消息：${cfg.recallEnable === false ? '关闭' : '开启（需机器人有管理权限）'}`,
       `触发词：${cfg.matchWord}（长度 ≤ ${clampInt(cfg.maxTextLength, 1, 200, 30)} 字，冷却 ${clampInt(cfg.cooldown, 0, 86400, 30)} 秒）`,
       `我在本群的记录：${myCount} 次`,
     ]
@@ -188,6 +189,7 @@ export default class PuffCommand extends plugin {
       '【气鼓鼓 · 使用帮助】',
       `触发：在「回复名单」的群里，发送包含「${word}」且不超过 ${maxLen} 字的短消息，我会回一句「${cfg.replyText || '坏（气鼓鼓'}」`,
       `惩罚：在「惩罚名单」的群里（需要我是管理员），同样的消息会被随机禁言；${windowDays} 天内次数越多禁言越久，单次不超过 ${maxMute}，每条记录满 ${windowDays} 天自动失效（次数 -1）`,
+      `撤回：我在群里有管理权限时，触发的消息会被自动撤回${cfg.recallEnable === false ? '（当前已关闭）' : ''}`,
       '',
       '命令：',
       '#气鼓鼓帮助 —— 查看本帮助',

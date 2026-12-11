@@ -9,6 +9,7 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url))
 const switchKeys = [
   'enable',
   'ignoreCommands',
+  'recallEnable',
   'replyAt',
   'punishEnable',
   'punishFallbackReply',
@@ -66,6 +67,12 @@ const schemas = [
     field: 'ignoreCommands',
     label: '忽略命令消息',
     bottomHelpMessage: '以 # 开头的消息不会触发',
+    component: 'Switch',
+  },
+  {
+    field: 'recallEnable',
+    label: '自动撤回触发消息',
+    bottomHelpMessage: '机器人在群内有管理权限（管理员/群主）时，自动撤回包含触发词的消息；没有权限时不会撤回',
     component: 'Switch',
   },
   {

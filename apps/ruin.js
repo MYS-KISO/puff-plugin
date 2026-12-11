@@ -77,6 +77,9 @@ export default class PuffRuin extends plugin {
     const inPunishGroup = punishGroups.includes(gid)
     if (!inReplyGroup && !inPunishGroup) return false
 
+    // 机器人有管理权限时，自动撤回触发消息
+    await this.tryRecall()
+
     // 冷却：同一用户在同一群短时间内只处理一次
     const cooldown = clampInt(cfg.cooldown, 0, 86400, 30)
     if (cooldown > 0 && !(await store.checkCooldown(gid, uid))) return false
@@ -98,6 +101,42 @@ export default class PuffRuin extends plugin {
     return false
   }
 
+  /** 机器人是否在本群拥有管理权限（管理员或群主） */
+  botHasAdmin(group = this.e.group) {
+    if (!group) return false
+    return (
+      group.is_owner === true ||
+      group.is_admin === true ||
+      hasRole(group, 'owner') ||
+      hasRole(group, 'admin')
+    )
+  }
+
+  /** 机器人有管理权限时，自动撤回触发消息 */
+  async tryRecall() {
+    const cfg = Config.all()
+    if (cfg.recallEnable === false) return false
+
+    const e = this.e
+    const group = e.group
+    if (!group || !e.message_id) return false
+    if (!this.botHasAdmin(group)) return false
+
+    try {
+      if (typeof e.recall === 'function') {
+        await e.recall()
+      } else if (typeof group.recallMsg === 'function') {
+        await group.recallMsg(e.message_id)
+      } else {
+        return false
+      }
+      return true
+    } catch (err) {
+      logError('[气鼓鼓] 撤回触发消息失败：', err)
+      return false
+    }
+  }
+
   /**
    * 尝试禁言
    * @returns {Promise<boolean>} 是否已完成禁言并回复
@@ -108,9 +147,7 @@ export default class PuffRuin extends plugin {
     if (!group || typeof group.muteMember !== 'function') return false
 
     // 机器人需要是管理员或群主
-    const botIsOwner = group.is_owner === true || hasRole(group, 'owner')
-    const botIsAdmin = botIsOwner || group.is_admin === true || hasRole(group, 'admin')
-    if (!botIsAdmin) return false
+    if (!this.botHasAdmin(group)) return false
 
     // 获取触发者成员信息
     let member = e.member
