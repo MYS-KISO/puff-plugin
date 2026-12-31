@@ -12,7 +12,8 @@ const help = [
   '格式：白名单/黑名单 后跟正文；定时任务在正文前加「定时 [YYYY-MM-DD] HH:mm[:ss]」，',
   '不写日期时取下一次该时刻；时间支持 9:00、09:00、20:30:00，日期支持 - / . 分隔。',
   '可同发图片或引用图片。仅引用时可转发原文，附文字则替换原文。',
-  '锅巴设置名单（支持 QQ 群、微信、Satori 频道等多平台群，取决于当前适配器）。',
+  '锅巴设置名单（支持 QQ 群、KOOK、微信、Satori 频道等多平台群，取决于当前适配器）。',
+  '目标群从所有已连接 bot 的群/频道里筛选，不限于发命令时的那个平台账号。',
   '白名单只发所选群，黑名单发给其余所有群。空名单停发。',
   '按服务器时间执行一次，每 10 秒检查任务，实际发送时间受排队影响。',
   '',
@@ -73,11 +74,26 @@ export function parseCommand(msg, now = new Date()) {
   return { white, body: text, at: +at }
 }
 
+/** 所有已连接 bot 的群/频道列表（跨平台、跨账号） */
+function allGroupKeys(bot) {
+  const B = globalThis.Bot
+  if (typeof B?.getGroupMap === 'function') {
+    const keys = [...B.getGroupMap().keys()]
+    if (keys.length) return keys
+  }
+  if (typeof B?.getGroupList === 'function') {
+    const keys = B.getGroupList()
+    if (Array.isArray(keys) && keys.length) return keys
+  }
+  return [...(bot?.gl?.keys() || [])]
+}
+
 export function targets(bot, white) {
   const ids = new Set(toGroupIds(Config.get(white ? 'broadcastWhite' : 'broadcastBlack')))
   if (!ids.size || [...ids].some(id => !/^[^\s,，]+$/.test(id))) return []
-  // 不再限制纯数字群号，兼容微信/Satori 等非 QQ 平台的群与频道 ID
-  return [...(bot.gl?.keys() || [])].filter(id => String(id).trim() && ids.has(String(id)) === white)
+  // 从所有已连接的 bot 汇总群/频道（跨平台，如 QQ 群 + KOOK/微信/Satori 频道）
+  const keys = allGroupKeys(bot)
+  return [...new Set(keys)].filter(id => String(id).trim() && ids.has(String(id)) === white)
 }
 
 async function content(e, cmd) {
@@ -109,29 +125,36 @@ async function content(e, cmd) {
 
 // 同一账号的立即和定时任务共用发送间隔，包括上次发送失败的情况。
 const queues = new WeakMap()
-function sendOne(bot, id, msg) {
-  const previous = queues.get(bot) || Promise.resolve(0)
+function sendOne(id, msg) {
+  const B = globalThis.Bot
+  const previous = queues.get(B) || Promise.resolve(0)
   const result = previous.then(async next => {
     const wait = next - Date.now()
     if (wait > 0) await delay(wait)
-    return bot.pickGroup(id).sendMsg(msg)
+    // 用全局路由：按群/频道 ID 自动找到所属平台的 bot
+    return B.pickGroup(id).sendMsg(msg)
   })
   function nextTime() {
     const a = clampInt(Config.get('broadcastMin'), 1, 3600, 5)
     const b = clampInt(Config.get('broadcastMax'), 1, 3600, 15)
     return Date.now() + Math.round(1000 * (Math.min(a, b) + Math.random() * Math.abs(a - b)))
   }
-  queues.set(bot, result.then(nextTime, nextTime))
+  queues.set(B, result.then(nextTime, nextTime))
   return result
 }
 
-async function send(bot, groups, job) {
+async function send(groups, job) {
   let ok = 0
+  const known = new Set(allGroupKeys().map(String))
   for (const id of groups) {
+    if (!known.has(String(id))) {
+      logger.error('[气鼓鼓] 群发目标不在当前群列表，跳过', id)
+      continue
+    }
     try {
       const msg = job.text ? [job.text] : []
       for (const pic of job.pics) msg.push(segment.image(pic.startsWith?.('base64://') ? Buffer.from(pic.slice(9), 'base64') : pic))
-      const result = await sendOne(bot, id, msg)
+      const result = await sendOne(id, msg)
       // 各适配器返回结构不同：false / {status:'failed'} / {error} 视为失败，其余视为成功
       if (result !== false && result?.status !== 'failed' && !result?.error) ok++
     } catch (err) {
@@ -253,12 +276,12 @@ async function runDue() {
     const path = task.path
     try {
       const job = task.job
-      const bot = Bot[job.self]
-      if (!bot?.gl?.size) continue
-      const allowed = new Set(targets(bot, job.white).map(String))
+      // 只要任意已连接 bot 还有群列表就尝试执行（跨平台/跨账号）
+      if (!allGroupKeys().length) continue
+      const allowed = new Set(targets(globalThis.Bot, job.white).map(String))
       const groups = job.groups.filter(id => allowed.has(String(id)))
       await fs.rename(path, path + '.running')
-      const report = groups.length ? await send(bot, groups, job) : '定时群发已跳过，没有符合名单的群'
+      const report = groups.length ? await send(groups, job) : '定时群发已跳过，没有符合名单的群'
       await fs.unlink(path + '.running')
       await addHistory({
         status: groups.length ? 'done' : 'skipped',
@@ -271,7 +294,15 @@ async function runDue() {
         self: job.self,
         report,
       })
-      await bot.pickFriend(job.owner).sendMsg(report)
+      // 通知发起人；发起 bot 不在线时跳过通知，不影响已完成的群发
+      const ownerBot = globalThis.Bot?.[job.self]
+      if (ownerBot?.pickFriend) {
+        try {
+          await ownerBot.pickFriend(job.owner).sendMsg(report)
+        } catch (err) {
+          logger.error('[气鼓鼓] 定时群发结果通知失败', err.message)
+        }
+      }
     } catch (err) {
       if (err.code !== 'ENOENT') {
         logger.error('[气鼓鼓] 定时群发异常', err.message)
@@ -341,6 +372,6 @@ export default class PuffBroadcast extends plugin {
       const at = new Date(cmd.at).toLocaleString('zh-CN')
       return e.reply(`已安排 ${at} 群发，目标 ${groups.length} 个群，到时自动发送`)
     }
-    return e.reply(await send(bot, groups, job))
+    return e.reply(await send(groups, job))
   }
 }
