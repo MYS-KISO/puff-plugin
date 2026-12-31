@@ -197,6 +197,7 @@ export default class PuffCommand extends plugin {
       '#气鼓鼓开启 / #气鼓鼓关闭 —— 开关本群功能（群主或管理员）',
       '#气鼓鼓记录 [@某人] —— 查看小黑屋记录',
       '#气鼓鼓全局开启 / #气鼓鼓全局关闭 —— 主人开关全局功能',
+      ...(e.isMaster ? ['#气鼓鼓群发帮助 —— 立即或定时发送图文'] : []),
       '',
       '配置：锅巴 → 插件 → 气鼓鼓，或 config/config/puff.yaml',
     ]

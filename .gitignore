@@ -1,3 +1,4 @@
 # 用户运行时生成的配置
 config/config/
 node_modules/
+data/broadcast/

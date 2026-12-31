@@ -78,3 +78,10 @@ muteMax: 600
 
 # 记录有效期（天）：每条惩罚记录保存 30 天，到期后自动失效（本月次数 -1）
 punishWindowDays: 30
+
+# 群发独立名单，所选模式名单为空时禁止发送
+broadcastWhite: []
+broadcastBlack: []
+# 每次发送后随机等待的秒数范围
+broadcastMin: 5
+broadcastMax: 15

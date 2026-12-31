@@ -18,6 +18,8 @@ const switchKeys = [
 
 /** 数字类字段：[min, max, def] */
 const numberRules = {
+  broadcastMin: [1, 3600, 5],
+  broadcastMax: [1, 3600, 15],
   maxTextLength: [1, 200, 30],
   cooldown: [0, 86400, 30],
   muteBaseMin: [10, 2592000, 60],
@@ -28,7 +30,7 @@ const numberRules = {
 }
 
 /** 群号列表字段 */
-const groupListKeys = ['replyGroup', 'punishGroup']
+const groupListKeys = ['replyGroup', 'punishGroup', 'broadcastWhite', 'broadcastBlack']
 
 /** 文本类字段及其默认值 */
 const textDefs = {
@@ -84,6 +86,28 @@ const schemas = [
     componentProps: { min: 0, max: 86400, addonAfter: '秒' },
   },
 
+  { label: '主人群发', component: 'SOFT_GROUP_BEGIN' },
+  ...['broadcastMin', 'broadcastMax'].map((field, i) => ({
+    field,
+    label: i ? '最长群发间隔' : '最短群发间隔',
+    bottomHelpMessage: '每次发送后在上下限之间随机等待，立即和定时群发共用',
+    component: 'InputNumber',
+    componentProps: { min: 1, max: 3600, addonAfter: '秒' },
+  })),
+  {
+    field: 'broadcastWhite',
+    label: '群发白名单',
+    bottomHelpMessage: '白名单模式只发给所选群',
+    component: 'GSelectGroup',
+    required: false,
+  },
+  {
+    field: 'broadcastBlack',
+    label: '群发黑名单',
+    bottomHelpMessage: '黑名单模式发送给当前机器人除所选群外的所有群，留空停发',
+    component: 'GSelectGroup',
+    required: false,
+  },
   { label: '回复设置', component: 'SOFT_GROUP_BEGIN' },
   {
     field: 'replyGroup',
@@ -204,8 +228,7 @@ export function supportGuoba() {
       /** 读取当前配置（用于面板回显） */
       getConfigData() {
         const cfg = Config.all()
-        cfg.replyGroup = toGroupIds(cfg.replyGroup)
-        cfg.punishGroup = toGroupIds(cfg.punishGroup)
+        for (const key of groupListKeys) cfg[key] = toGroupIds(cfg[key])
         return cfg
       },
       /** 保存配置（面板点确定后调用），实时生效 */

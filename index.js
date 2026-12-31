@@ -1,5 +1,6 @@
 import PuffRuin from './apps/ruin.js'
 import PuffCommand from './apps/command.js'
+import PuffBroadcast from './apps/broadcast.js'
 
 /**
  * 气鼓鼓（puff-plugin）
@@ -9,4 +10,5 @@ import PuffCommand from './apps/command.js'
 export const apps = {
   PuffRuin,
   PuffCommand,
+  PuffBroadcast,
 }
