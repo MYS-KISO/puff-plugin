@@ -12,7 +12,8 @@ const help = [
   '格式：白名单/黑名单 后跟正文；定时任务在正文前加「定时 [YYYY-MM-DD] HH:mm[:ss]」，',
   '不写日期时取下一次该时刻；时间支持 9:00、09:00、20:30:00，日期支持 - / . 分隔。',
   '可同发图片或引用图片。仅引用时可转发原文，附文字则替换原文。',
-  '锅巴设置名单。白名单只发所选群，黑名单发给其余所有群。空名单停发。',
+  '锅巴设置名单（支持 QQ 群、微信、Satori 频道等多平台群，取决于当前适配器）。',
+  '白名单只发所选群，黑名单发给其余所有群。空名单停发。',
   '按服务器时间执行一次，每 10 秒检查任务，实际发送时间受排队影响。',
 ].join('\n')
 
@@ -69,8 +70,9 @@ export function parseCommand(msg, now = new Date()) {
 
 export function targets(bot, white) {
   const ids = new Set(toGroupIds(Config.get(white ? 'broadcastWhite' : 'broadcastBlack')))
-  if (!ids.size || [...ids].some(id => !/^[1-9]\d*$/.test(id))) return []
-  return [...(bot.gl?.keys() || [])].filter(id => /^\d+$/.test(id) && ids.has(String(id)) === white)
+  if (!ids.size || [...ids].some(id => !/^[^\s,，]+$/.test(id))) return []
+  // 不再限制纯数字群号，兼容微信/Satori 等非 QQ 平台的群与频道 ID
+  return [...(bot.gl?.keys() || [])].filter(id => String(id).trim() && ids.has(String(id)) === white)
 }
 
 async function content(e, cmd) {
@@ -125,7 +127,8 @@ async function send(bot, groups, job) {
       const msg = job.text ? [job.text] : []
       for (const pic of job.pics) msg.push(segment.image(pic.startsWith?.('base64://') ? Buffer.from(pic.slice(9), 'base64') : pic))
       const result = await sendOne(bot, id, msg)
-      if (result && result.status !== 'failed' && !result.error) ok++
+      // 各适配器返回结构不同：false / {status:'failed'} / {error} 视为失败，其余视为成功
+      if (result !== false && result?.status !== 'failed' && !result?.error) ok++
     } catch (err) {
       logger.error('[气鼓鼓] 群发失败', id, err.message)
     }
@@ -198,7 +201,7 @@ export default class PuffBroadcast extends plugin {
     }
     if (cmd.at) {
       const at = new Date(cmd.at).toLocaleString('zh-CN')
-      return e.reply(`已安排 ${at} 群发，最多 ${groups.length} 群，到时自动发送`)
+      return e.reply(`已安排 ${at} 群发，目标 ${groups.length} 个群，到时自动发送`)
     }
     return e.reply(await send(bot, groups, job))
   }
