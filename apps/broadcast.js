@@ -2,7 +2,7 @@ import fs from 'node:fs/promises'
 import { randomUUID } from 'node:crypto'
 import { setTimeout as delay } from 'node:timers/promises'
 import Config, { PLUGIN_PATH } from '../components/Config.js'
-import { clampInt, toGroupIds } from '../components/Utils.js'
+import { clampInt, toGroupIds, adminState } from '../components/Utils.js'
 
 const dir = PLUGIN_PATH + '/data/broadcast'
 const help = [
@@ -21,6 +21,7 @@ const help = [
   '#气鼓鼓群发 列表 —— 查看待处理的定时任务',
   '#气鼓鼓群发 历史 —— 查看最近的群发历史',
   '#气鼓鼓群发 取消 1 —— 取消第 1 个待处理任务（编号见列表）',
+  '#气鼓鼓群资料 帮助 —— 定时修改群名 / 群简介（需要机器人是群管理）',
 ].join('\n')
 
 /** 把全角数字/冒号/斜杠/点转为半角（1:1 字符替换，不改变长度） */
@@ -32,15 +33,14 @@ function normalizeTimeStr(str) {
     .replace(/．/g, '.')
 }
 
-export function parseCommand(msg, now = new Date()) {
-  const match = String(msg ?? '').trim().match(/^#?气鼓鼓群发\s*(白名单|黑名单)(?:\s+([\s\S]*))?$/)
-  if (!match) return
-  const white = match[1] === '白名单'
-  const body = match[2] || ''
-
+/**
+ * 解析「定时 [日期] 时间 [正文]」或普通正文
+ * @returns {{text: string, at?: number}|undefined} at 为计划时间戳（毫秒）
+ */
+function parseSchedule(body, now) {
   // 立即发送 / 定时发送
   if (!body.startsWith('定时')) {
-    return { white, body: body.replace(/^立即(?:\s+|$)/, '') }
+    return { text: body.replace(/^立即(?:\s+|$)/, ''), at: undefined }
   }
 
   const time = normalizeTimeStr(body).match(
@@ -71,7 +71,31 @@ export function parseCommand(msg, now = new Date()) {
     at.setHours(hour, minute, second, 0)
     if (at <= now) at.setDate(at.getDate() + 1)
   }
-  return { white, body: text, at: +at }
+  return { text, at: +at }
+}
+
+export function parseCommand(msg, now = new Date()) {
+  const match = String(msg ?? '').trim().match(/^#?气鼓鼓群发\s*(白名单|黑名单)(?:\s+([\s\S]*))?$/)
+  if (!match) return
+  const white = match[1] === '白名单'
+  const s = parseSchedule(match[2] || '', now)
+  if (!s) return
+  return { white, body: s.text, at: s.at }
+}
+
+/**
+ * 解析「改群名 / 改群简介」命令
+ * #气鼓鼓群资料 改名 [定时 时间] 新群名
+ * #气鼓鼓群资料 简介 [定时 时间] 新简介
+ * @returns {{field: 'name'|'memo', text: string, at?: number}|undefined}
+ */
+export function parseProfileCommand(msg, now = new Date()) {
+  const match = String(msg ?? '').trim().match(/^#?气鼓鼓群资料\s*(改名|简介)(?:\s+([\s\S]*))?$/)
+  if (!match) return
+  const field = match[1] === '改名' ? 'name' : 'memo'
+  const s = parseSchedule(match[2] || '', now)
+  if (!s) return
+  return { field, text: s.text.trim(), at: s.at }
 }
 
 /** 所有已连接 bot 的群/频道列表（跨平台、跨账号） */
@@ -94,6 +118,114 @@ export function targets(bot, white) {
   // 从所有已连接的 bot 汇总群/频道（跨平台，如 QQ 群 + KOOK/微信/Satori 频道）
   const keys = allGroupKeys(bot)
   return [...new Set(keys)].filter(id => String(id).trim() && ids.has(String(id)) === white)
+}
+
+/** 各适配器返回结构不同：false / {status:'failed'} / {error} 视为失败 */
+function apiFailed(res) {
+  return res === false || res?.status === 'failed' || !!res?.error
+}
+
+/**
+ * 修改群资料（群名 / 群简介）
+ * @param {string|number} groupId 群/频道 ID
+ * @param {'name'|'memo'} field 要修改的字段
+ * @param {string} text 新内容
+ * @returns {Promise<{ok: boolean, message: string}>}
+ */
+export async function applyGroupProfile(groupId, field, text) {
+  const B = globalThis.Bot
+  const group = typeof B?.pickGroup === 'function' ? B.pickGroup(groupId, true) : null
+  if (!group || typeof group !== 'object') {
+    return { ok: false, message: '找不到这个群（机器人可能已经退群）' }
+  }
+
+  // 机器人需要有管理权限；部分平台（如 Satori）无法本地判断，则直接尝试让平台判定
+  if (adminState(group) === 'no') {
+    return { ok: false, message: '机器人在这个群不是管理员或群主，不能修改群资料' }
+  }
+
+  const bot = group.bot || B
+  const sendApi = typeof bot?.sendApi === 'function' ? bot.sendApi.bind(bot) : null
+
+  if (field === 'name') {
+    if (typeof group.setName === 'function') {
+      try {
+        await group.setName(text)
+        return { ok: true, message: `群名已改为「${text}」` }
+      } catch (err) {
+        return { ok: false, message: '修改群名失败：' + (err?.message || err) }
+      }
+    }
+    if (sendApi) {
+      // Satori 等协议：频道改名
+      if (bot.platform === 'satori' || group.channel_id) {
+        try {
+          const res = await sendApi('channel.update', {
+            channel_id: String(group.channel_id || groupId),
+            name: text,
+          })
+          if (!apiFailed(res)) return { ok: true, message: `群名已改为「${text}」` }
+        } catch {
+          // 继续尝试 OneBot 方式
+        }
+      }
+      try {
+        const res = await sendApi('set_group_name', {
+          group_id: /^\d+$/.test(String(groupId)) ? Number(groupId) : groupId,
+          group_name: text,
+        })
+        if (!apiFailed(res)) return { ok: true, message: `群名已改为「${text}」` }
+      } catch (err) {
+        return { ok: false, message: '修改群名失败：' + (err?.message || err) }
+      }
+    }
+    return { ok: false, message: '当前适配器/协议端不支持修改群名' }
+  }
+
+  // 群简介：先找适配器提供的方法
+  for (const fn of ['setMemo', 'setIntro', 'setDescription', 'setGroupMemo', 'setGroupDescription']) {
+    if (typeof group[fn] === 'function') {
+      try {
+        await group[fn](text)
+        return { ok: true, message: '群简介已更新' }
+      } catch (err) {
+        return { ok: false, message: '修改群简介失败：' + (err?.message || err) }
+      }
+    }
+  }
+  // 再尝试 OneBot 协议端扩展接口 set_group_memo
+  if (sendApi) {
+    try {
+      const res = await sendApi('set_group_memo', {
+        group_id: String(groupId),
+        memo: text,
+        group_memo: text,
+        content: text,
+      })
+      if (!apiFailed(res)) return { ok: true, message: '群简介已更新' }
+    } catch {}
+  }
+  return {
+    ok: false,
+    message: '当前协议端/适配器不支持修改群简介（OneBot 标准没有该接口，需协议端实现 set_group_memo）',
+  }
+}
+
+/** 创建「定时修改群资料」任务 */
+export async function addProfileTask(e, cmd) {
+  await fs.mkdir(dir, { recursive: true })
+  const path = dir + '/' + cmd.at + '-' + randomUUID()
+  const job = {
+    kind: 'profile',
+    field: cmd.field,
+    text: cmd.text,
+    group: String(e.group_id),
+    self: e.self_id,
+    owner: e.user_id,
+  }
+  await fs.writeFile(path, JSON.stringify(job))
+  await fs.rename(path, path + '.json')
+  return path + '.json'
 }
 
 async function content(e, cmd) {
@@ -220,7 +352,13 @@ async function addHistory(entry) {
 function jobBrief(job) {
   const text = String(job?.text || '').replace(/\s+/g, ' ').slice(0, 20)
   const pics = Array.isArray(job?.pics) ? job.pics.length : Number(job?.pics) || 0
-  return [text ? `文字：${text}` : '', pics ? `图片 ${pics} 张` : ''].filter(Boolean).join('，') || '（无内容）'
+  return [text ? `内容：${text}` : '', pics ? `图片 ${pics} 张` : ''].filter(Boolean).join('，') || '（无内容）'
+}
+
+/** 定时任务类型文案 */
+function jobKindText(job) {
+  if (job?.kind === 'profile') return job.field === 'name' ? '改群名' : '改群简介'
+  return '群发'
 }
 
 async function taskListReply() {
@@ -228,7 +366,8 @@ async function taskListReply() {
   if (!tasks.length) return '当前没有待处理的定时任务~'
   const lines = ['【气鼓鼓 · 定时任务】']
   tasks.forEach((t, i) => {
-    lines.push(`${i + 1}. ${formatAt(t.at)} | ${t.job?.groups?.length || 0} 个群 | ${jobBrief(t.job)}`)
+    const count = t.job?.kind === 'profile' ? 1 : t.job?.groups?.length || 0
+    lines.push(`${i + 1}. ${formatAt(t.at)} | ${jobKindText(t.job)} | ${count} 个群 | ${jobBrief(t.job)}`)
   })
   lines.push(`共 ${tasks.length} 个；取消命令：#气鼓鼓群发 取消 序号`)
   return lines.join('\n')
@@ -241,7 +380,7 @@ async function historyReply() {
   list.slice(0, 10).forEach((h, i) => {
     const tail = h.report || h.error || ''
     lines.push(
-      `${i + 1}. [${STATUS_TEXT[h.status] || h.status}] 计划 ${formatAt(h.at)} | ${jobBrief(h)}${tail ? ' | ' + tail : ''}`,
+      `${i + 1}. [${STATUS_TEXT[h.status] || h.status}] 计划 ${formatAt(h.at)} | ${jobKindText(h)} | ${jobBrief(h)}${tail ? ' | ' + tail : ''}`,
     )
   })
   lines.push(`共 ${list.length} 条记录，最多保留 ${HISTORY_LIMIT} 条`)
@@ -260,13 +399,26 @@ async function cancelTask(index) {
   await addHistory({
     status: 'cancelled',
     at: task.at,
+    kind: task.job?.kind || 'broadcast',
+    field: task.job?.field,
     text: task.job?.text,
     pics: task.job?.pics?.length || 0,
-    groups: task.job?.groups?.length || 0,
+    groups: task.job?.kind === 'profile' ? 1 : task.job?.groups?.length || 0,
     owner: task.job?.owner,
     self: task.job?.self,
   })
   return `已取消第 ${index} 个定时任务（${formatAt(task.at)}）`
+}
+
+/** 通知发起人；发起 bot 不在线时跳过通知，不影响已完成的执行 */
+async function notifyOwner(job, report) {
+  const ownerBot = globalThis.Bot?.[job.self]
+  if (!ownerBot?.pickFriend) return
+  try {
+    await ownerBot.pickFriend(job.owner).sendMsg(report)
+  } catch (err) {
+    logger.error('[气鼓鼓] 定时任务结果通知失败', err.message)
+  }
 }
 
 async function runDue() {
@@ -276,6 +428,30 @@ async function runDue() {
     const path = task.path
     try {
       const job = task.job
+
+      // ---------- 定时修改群资料 ----------
+      if (job.kind === 'profile') {
+        await fs.rename(path, path + '.running')
+        const result = await applyGroupProfile(String(job.group), job.field, job.text)
+        await fs.unlink(path + '.running')
+        const report = result.message || (result.ok ? '群资料已更新' : '群资料修改失败')
+        await addHistory({
+          status: result.ok ? 'done' : 'failed',
+          at: task.at,
+          kind: 'profile',
+          field: job.field,
+          text: job.text,
+          groups: 1,
+          owner: job.owner,
+          self: job.self,
+          report,
+          error: result.ok ? undefined : report,
+        })
+        await notifyOwner(job, report)
+        continue
+      }
+
+      // ---------- 定时群发 ----------
       // 只要任意已连接 bot 还有群列表就尝试执行（跨平台/跨账号）
       if (!allGroupKeys().length) continue
       const allowed = new Set(targets(globalThis.Bot, job.white).map(String))
@@ -294,24 +470,18 @@ async function runDue() {
         self: job.self,
         report,
       })
-      // 通知发起人；发起 bot 不在线时跳过通知，不影响已完成的群发
-      const ownerBot = globalThis.Bot?.[job.self]
-      if (ownerBot?.pickFriend) {
-        try {
-          await ownerBot.pickFriend(job.owner).sendMsg(report)
-        } catch (err) {
-          logger.error('[气鼓鼓] 定时群发结果通知失败', err.message)
-        }
-      }
+      await notifyOwner(job, report)
     } catch (err) {
       if (err.code !== 'ENOENT') {
-        logger.error('[气鼓鼓] 定时群发异常', err.message)
+        logger.error('[气鼓鼓] 定时任务异常', err.message)
         await addHistory({
           status: 'failed',
           at: task.at,
+          kind: task.job?.kind || 'broadcast',
+          field: task.job?.field,
           text: task.job?.text,
           pics: task.job?.pics?.length || 0,
-          groups: task.job?.groups?.length || 0,
+          groups: task.job?.kind === 'profile' ? 1 : task.job?.groups?.length || 0,
           owner: task.job?.owner,
           self: task.job?.self,
           error: err.message,

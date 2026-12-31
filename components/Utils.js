@@ -32,6 +32,30 @@ export function hasRole(obj, role) {
   return false
 }
 
+/**
+ * 判断机器人自身在群里的管理权限状态
+ * @returns {'yes'|'no'|'unknown'} unknown 表示该适配器/平台没有提供权限信息
+ */
+export function adminState(group) {
+  if (!group) return 'no'
+  if (
+    group.is_owner === true ||
+    group.is_admin === true ||
+    group.role === 'owner' ||
+    group.role === 'admin'
+  ) {
+    return 'yes'
+  }
+  if (
+    group.is_owner === false ||
+    group.is_admin === false ||
+    group.role === 'member'
+  ) {
+    return 'no'
+  }
+  return 'unknown'
+}
+
 /** 把关键词配置拆成数组 */
 function splitWords(words) {
   return String(words ?? '')
