@@ -9,29 +9,61 @@ const help = [
   '#气鼓鼓群发 白名单 公告内容',
   '#气鼓鼓群发 黑名单 定时 20:30 公告内容',
   '#气鼓鼓群发 白名单 定时 2030-05-01 09:00 公告内容',
+  '格式：白名单/黑名单 后跟正文；定时任务在正文前加「定时 [YYYY-MM-DD] HH:mm[:ss]」，',
+  '不写日期时取下一次该时刻；时间支持 9:00、09:00、20:30:00，日期支持 - / . 分隔。',
   '可同发图片或引用图片。仅引用时可转发原文，附文字则替换原文。',
   '锅巴设置名单。白名单只发所选群，黑名单发给其余所有群。空名单停发。',
-  '按服务器时间执行一次，只写时分取下一次。',
+  '按服务器时间执行一次，每 10 秒检查任务，实际发送时间受排队影响。',
 ].join('\n')
 
+/** 把全角数字/冒号/斜杠/点转为半角（1:1 字符替换，不改变长度） */
+function normalizeTimeStr(str) {
+  return String(str)
+    .replace(/[０-９]/g, c => String.fromCharCode(c.charCodeAt(0) - 0xfee0))
+    .replace(/：/g, ':')
+    .replace(/／/g, '/')
+    .replace(/．/g, '.')
+}
+
 export function parseCommand(msg, now = new Date()) {
-  const match = msg.trim().match(/^#?气鼓鼓群发\s*(白名单|黑名单)(?:\s+([\s\S]*))?$/)
+  const match = String(msg ?? '').trim().match(/^#?气鼓鼓群发\s*(白名单|黑名单)(?:\s+([\s\S]*))?$/)
   if (!match) return
   const white = match[1] === '白名单'
   const body = match[2] || ''
-  if (!body.startsWith('定时')) return { white, body: body.replace(/^立即(?:\s+|$)/, '') }
-  const time = body.match(/^定时\s+(?:(\d{4}-\d\d-\d\d)\s+)?([01]\d|2[0-3])[:：]([0-5]\d)(?:\s+([\s\S]*))?$/)
-  if (!time) return
-  const [, date, h, m, text = ''] = time
-  const at = new Date(now)
-  if (date) {
-    const [year, month, day] = date.split('-').map(Number)
-    at.setFullYear(year, month - 1, day)
-    if (at.getMonth() !== month - 1 || at.getDate() !== day) return
+
+  // 立即发送 / 定时发送
+  if (!body.startsWith('定时')) {
+    return { white, body: body.replace(/^立即(?:\s+|$)/, '') }
   }
-  at.setHours(+h, +m, 0, 0)
-  if (date && at <= now) return
-  if (!date && at <= now) at.setDate(at.getDate() + 1)
+
+  const time = normalizeTimeStr(body).match(
+    /^定时\s*(?:(\d{4})[-/.](\d{1,2})[-/.](\d{1,2})\s*)?(\d{1,2}):(\d{2})(?::(\d{2}))?(?:\s+([\s\S]*))?$/,
+  )
+  if (!time) return
+  const [, y, mo, d, hh, mm, ss, rest = ''] = time
+
+  const hour = +hh
+  const minute = +mm
+  const second = +(ss || 0)
+  if (hour > 23 || minute > 59 || second > 59) return
+
+  // 正文保持原文（normalize 是 1:1 替换，长度一致，取末尾即可）
+  const text = rest ? body.slice(body.length - rest.length) : ''
+
+  const at = new Date(now)
+  if (y) {
+    const year = +y
+    const month = +mo
+    const day = +d
+    if (month < 1 || month > 12 || day < 1 || day > 31) return
+    at.setFullYear(year, month - 1, day)
+    at.setHours(hour, minute, second, 0)
+    if (at.getFullYear() !== year || at.getMonth() !== month - 1 || at.getDate() !== day) return
+    if (at <= now) return
+  } else {
+    at.setHours(hour, minute, second, 0)
+    if (at <= now) at.setDate(at.getDate() + 1)
+  }
   return { white, body: text, at: +at }
 }
 
@@ -140,14 +172,20 @@ export default class PuffBroadcast extends plugin {
     const e = this.e
     if (!e.isMaster) return false
     const cmd = parseCommand(e.msg)
-    if (!cmd) return e.reply(help)
+    if (!cmd) {
+      const rest = String(e.msg || '').replace(/^#?气鼓鼓群发/, '').trim()
+      if (!rest || /^帮助$/.test(rest)) return e.reply(help)
+      return e.reply(['格式不太对哦～ 请按下面的格式来：', help].join('\n'))
+    }
     const bot = e.bot || Bot[e.self_id]
     const groups = targets(bot, cmd.white)
     if (!groups.length) return e.reply('名单为空、群号无效或没有可发送的群，请检查锅巴群发设置')
     let job
     try {
       job = await content(e, cmd)
-      if (!job.text.trim() && !job.pics.length) return e.reply(help)
+      if (!job.text.trim() && !job.pics.length) {
+        return e.reply('没有找到要发送的内容：请在命令后附上文字/图片，或引用一条消息~')
+      }
       if (cmd.at) {
         await fs.mkdir(dir, { recursive: true })
         const path = dir + '/' + cmd.at + '-' + randomUUID()
@@ -158,7 +196,10 @@ export default class PuffBroadcast extends plugin {
       logger.error('[气鼓鼓] 群发准备失败', err.message)
       return e.reply('群发准备失败，请检查引用、图片或存储空间，未发送')
     }
-    if (cmd.at) return e.reply('已安排 ' + new Date(cmd.at).toLocaleString('zh-CN') + ' 群发，最多 ' + groups.length + ' 群')
+    if (cmd.at) {
+      const at = new Date(cmd.at).toLocaleString('zh-CN')
+      return e.reply(`已安排 ${at} 群发，最多 ${groups.length} 群，到时自动发送`)
+    }
     return e.reply(await send(bot, groups, job))
   }
 }
