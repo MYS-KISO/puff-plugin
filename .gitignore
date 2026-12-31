@@ -2,3 +2,4 @@
 config/config/
 node_modules/
 data/broadcast/
+data/broadcast-history.json

@@ -15,6 +15,11 @@ const help = [
   '锅巴设置名单（支持 QQ 群、微信、Satori 频道等多平台群，取决于当前适配器）。',
   '白名单只发所选群，黑名单发给其余所有群。空名单停发。',
   '按服务器时间执行一次，每 10 秒检查任务，实际发送时间受排队影响。',
+  '',
+  '管理定时任务：',
+  '#气鼓鼓群发 列表 —— 查看待处理的定时任务',
+  '#气鼓鼓群发 历史 —— 查看最近的群发历史',
+  '#气鼓鼓群发 取消 1 —— 取消第 1 个待处理任务（编号见列表）',
 ].join('\n')
 
 /** 把全角数字/冒号/斜杠/点转为半角（1:1 字符替换，不改变长度） */
@@ -136,16 +141,118 @@ async function send(bot, groups, job) {
   return '群发完成，成功 ' + ok + ' 群，失败 ' + (groups.length - ok) + ' 群'
 }
 
-async function runDue() {
-  const names = await fs.readdir(dir).catch(err => {
-    if (err.code !== 'ENOENT') throw err
-    return []
-  })
-  for (const name of names.sort()) {
-    if (!name.endsWith('.json') || Number(name.split('-')[0]) > Date.now()) continue
-    const path = dir + '/' + name
+// ---------------- 定时任务管理 ----------------
+
+const historyFile = PLUGIN_PATH + '/data/broadcast-history.json'
+const HISTORY_LIMIT = 100
+const STATUS_TEXT = { done: '已完成', skipped: '已跳过', cancelled: '已取消', failed: '失败' }
+
+function pad2(n) {
+  return String(n).padStart(2, '0')
+}
+
+function formatAt(ts) {
+  const d = new Date(ts)
+  return `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())} ${pad2(d.getHours())}:${pad2(d.getMinutes())}`
+}
+
+/** 读取待处理的定时任务（按计划时间升序） */
+async function listTasks() {
+  const names = await fs.readdir(dir).catch(() => [])
+  const tasks = []
+  for (const name of names) {
+    if (!name.endsWith('.json')) continue
+    const at = Number(name.split('-')[0])
+    if (!Number.isFinite(at)) continue
     try {
-      const job = JSON.parse(await fs.readFile(path, 'utf8'))
+      const job = JSON.parse(await fs.readFile(dir + '/' + name, 'utf8'))
+      tasks.push({ name, at, path: dir + '/' + name, job })
+    } catch {}
+  }
+  tasks.sort((a, b) => a.at - b.at)
+  return tasks
+}
+
+async function readHistory() {
+  try {
+    const list = JSON.parse(await fs.readFile(historyFile, 'utf8'))
+    return Array.isArray(list) ? list : []
+  } catch {
+    return []
+  }
+}
+
+async function addHistory(entry) {
+  try {
+    const list = await readHistory()
+    list.unshift({ doneAt: Date.now(), ...entry })
+    await fs.mkdir(PLUGIN_PATH + '/data', { recursive: true })
+    await fs.writeFile(historyFile, JSON.stringify(list.slice(0, HISTORY_LIMIT), null, 2))
+  } catch (err) {
+    logger.error('[气鼓鼓] 写入群发历史失败', err.message)
+  }
+}
+
+/** 任务/历史的简短内容描述 */
+function jobBrief(job) {
+  const text = String(job?.text || '').replace(/\s+/g, ' ').slice(0, 20)
+  const pics = Array.isArray(job?.pics) ? job.pics.length : Number(job?.pics) || 0
+  return [text ? `文字：${text}` : '', pics ? `图片 ${pics} 张` : ''].filter(Boolean).join('，') || '（无内容）'
+}
+
+async function taskListReply() {
+  const tasks = await listTasks()
+  if (!tasks.length) return '当前没有待处理的定时任务~'
+  const lines = ['【气鼓鼓 · 定时任务】']
+  tasks.forEach((t, i) => {
+    lines.push(`${i + 1}. ${formatAt(t.at)} | ${t.job?.groups?.length || 0} 个群 | ${jobBrief(t.job)}`)
+  })
+  lines.push(`共 ${tasks.length} 个；取消命令：#气鼓鼓群发 取消 序号`)
+  return lines.join('\n')
+}
+
+async function historyReply() {
+  const list = await readHistory()
+  if (!list.length) return '还没有群发历史~'
+  const lines = ['【气鼓鼓 · 群发历史】']
+  list.slice(0, 10).forEach((h, i) => {
+    const tail = h.report || h.error || ''
+    lines.push(
+      `${i + 1}. [${STATUS_TEXT[h.status] || h.status}] 计划 ${formatAt(h.at)} | ${jobBrief(h)}${tail ? ' | ' + tail : ''}`,
+    )
+  })
+  lines.push(`共 ${list.length} 条记录，最多保留 ${HISTORY_LIMIT} 条`)
+  return lines.join('\n')
+}
+
+async function cancelTask(index) {
+  const tasks = await listTasks()
+  const task = tasks[index - 1]
+  if (!task) return '没有找到这个编号的定时任务，请先发送 #气鼓鼓群发 列表 查看当前任务~'
+  try {
+    await fs.unlink(task.path)
+  } catch (err) {
+    return '取消失败：' + (err.message || err)
+  }
+  await addHistory({
+    status: 'cancelled',
+    at: task.at,
+    text: task.job?.text,
+    pics: task.job?.pics?.length || 0,
+    groups: task.job?.groups?.length || 0,
+    owner: task.job?.owner,
+    self: task.job?.self,
+  })
+  return `已取消第 ${index} 个定时任务（${formatAt(task.at)}）`
+}
+
+async function runDue() {
+  const tasks = await listTasks()
+  for (const task of tasks) {
+    if (task.at > Date.now()) continue
+    const path = task.path
+    try {
+      const job = task.job
       const bot = Bot[job.self]
       if (!bot?.gl?.size) continue
       const allowed = new Set(targets(bot, job.white).map(String))
@@ -153,9 +260,32 @@ async function runDue() {
       await fs.rename(path, path + '.running')
       const report = groups.length ? await send(bot, groups, job) : '定时群发已跳过，没有符合名单的群'
       await fs.unlink(path + '.running')
+      await addHistory({
+        status: groups.length ? 'done' : 'skipped',
+        at: task.at,
+        text: job.text,
+        pics: job.pics?.length || 0,
+        groups: job.groups?.length || 0,
+        sent: groups.length,
+        owner: job.owner,
+        self: job.self,
+        report,
+      })
       await bot.pickFriend(job.owner).sendMsg(report)
     } catch (err) {
-      if (err.code !== 'ENOENT') logger.error('[气鼓鼓] 定时群发异常', err.message)
+      if (err.code !== 'ENOENT') {
+        logger.error('[气鼓鼓] 定时群发异常', err.message)
+        await addHistory({
+          status: 'failed',
+          at: task.at,
+          text: task.job?.text,
+          pics: task.job?.pics?.length || 0,
+          groups: task.job?.groups?.length || 0,
+          owner: task.job?.owner,
+          self: task.job?.self,
+          error: err.message,
+        })
+      }
     }
   }
 }
@@ -174,9 +304,17 @@ export default class PuffBroadcast extends plugin {
   async broadcast() {
     const e = this.e
     if (!e.isMaster) return false
-    const cmd = parseCommand(e.msg)
+    const raw = String(e.msg || '').trim()
+    const rest = raw.replace(/^#?气鼓鼓群发/, '').trim()
+
+    // 管理子命令：列表 / 历史 / 取消
+    if (/^(列表|任务)$/.test(rest)) return e.reply(await taskListReply())
+    if (/^历史$/.test(rest)) return e.reply(await historyReply())
+    const cancel = rest.match(/^取消\s*(\d+)$/)
+    if (cancel) return e.reply(await cancelTask(Number(cancel[1])))
+
+    const cmd = parseCommand(raw)
     if (!cmd) {
-      const rest = String(e.msg || '').replace(/^#?气鼓鼓群发/, '').trim()
       if (!rest || /^帮助$/.test(rest)) return e.reply(help)
       return e.reply(['格式不太对哦～ 请按下面的格式来：', help].join('\n'))
     }
